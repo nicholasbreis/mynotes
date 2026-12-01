@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 
 from app.extensions import db
 from app.models import Nota
@@ -11,10 +11,13 @@ from app.validacao import erros_da_nota
 bp = Blueprint("notas", __name__)
 
 
+
 def _nota_do_usuario(nota_id: int) -> Nota:
-    nota = db.session.scalar(db.select(Nota).where(Nota.id == nota_id, Nota.usuario_id == g.usuario.id))
+    nota = db.session.get(Nota, nota_id)
+
     if nota is None:
         abort(404)
+
     return nota
 
 
@@ -24,20 +27,41 @@ def _ler_formulario() -> tuple[str, str, list[str]]:
     return titulo, conteudo, erros_da_nota(titulo, conteudo)
 
 
+
 @bp.get("/")
 @login_obrigatorio
 def listar():
     termo = request.args.get("q", "").strip()
-    consulta = db.select(Nota).where(Nota.usuario_id == g.usuario.id)
+
     if termo:
-        consulta = consulta.where(
-            or_(
-                Nota.titulo.icontains(termo, autoescape=True),
-                Nota.conteudo.icontains(termo, autoescape=True),
+        # VULNERABILIDADE SQL INJECTION:
+        # O conteúdo recebido do usuário é inserido diretamente na consulta.
+        sql = f"""
+            SELECT * FROM notas
+            WHERE usuario_id = {g.usuario.id}
+            AND (
+                titulo LIKE '%{termo}%'
+                OR conteudo LIKE '%{termo}%'
             )
+            ORDER BY fixada DESC, atualizada_em DESC
+        """
+
+        consulta = db.select(Nota).from_statement(text(sql))
+        notas = db.session.scalars(consulta).all()
+
+    else:
+        consulta = (
+            db.select(Nota)
+            .where(Nota.usuario_id == g.usuario.id)
+            .order_by(Nota.fixada.desc(), Nota.atualizada_em.desc())
         )
-    consulta = consulta.order_by(Nota.fixada.desc(), Nota.atualizada_em.desc())
-    return render_template("notas/lista.html", notas=db.session.scalars(consulta).all(), termo=termo)
+        notas = db.session.scalars(consulta).all()
+
+    return render_template(
+        "notas/lista.html",
+        notas=notas,
+        termo=termo
+    )
 
 
 @bp.route("/notas/nova", methods=["GET", "POST"])
